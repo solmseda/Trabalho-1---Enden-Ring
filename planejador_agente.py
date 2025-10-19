@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Dict, List, Sequence, Tuple
 
 from busca_a_estrela import ResultadoCaminho, encontrar_caminho
-from eventos import EventoMundo
 from dados_mapa import DadosMapa, Vetor2
+from eventos import EventoMundo
+from simulated_annealing import geometric_schedule, simulated_annealing
 
 
 @dataclass
@@ -180,81 +181,157 @@ class PlanejadorAgente:
 
     def _planejar_runas(self, ordem_eventos: Sequence[EventoMundo]) -> Tuple[List[ExecucaoEventoPlanejada], float]:
         quantidade_runas = len(self._runas)
-        usos_iniciais = tuple(r.usos_maximos for r in self._runas)
         total_eventos = len(ordem_eventos)
-        decisoes: Dict[Tuple[int, Tuple[int, ...]], int] = {}
 
-        @lru_cache(maxsize=None)
-        def resolver(indice_evento: int, estado_usos: Tuple[int, ...]) -> float:
-            if indice_evento == total_eventos:
-                return 0.0 if any(u > 0 for u in estado_usos) else math.inf
+        if total_eventos == 0:
+            return [], 0.0
+        if quantidade_runas == 0:
+            raise ValueError("Nenhuma runa disponível para planejamento.")
 
-            melhor_custo = math.inf
-            melhor_mascara = 0
+        usos_maximos = [r.usos_maximos for r in self._runas]
+        poderes = [r.poder for r in self._runas]
+        mascaras_validas = [mask for mask in range(1, 1 << quantidade_runas)]
+        potencia_por_mascara = {
+            mask: sum(poderes[i] for i in range(quantidade_runas) if mask & (1 << i)) for mask in mascaras_validas
+        }
 
-            for mascara in range(1, 1 << quantidade_runas):
-                proximos_usos = list(estado_usos)
-                poder_total = 0.0
-                valido = True
+        indice_reservado = min(range(quantidade_runas), key=lambda i: poderes[i])
+        limites_uso = usos_maximos[:]
+        limites_uso[indice_reservado] = max(0, limites_uso[indice_reservado] - 1)
+        dificuldades = [evento.info.dificuldade for evento in ordem_eventos]
 
-                for i in range(quantidade_runas):
-                    if mascara & (1 << i):
-                        if proximos_usos[i] <= 0:
-                            valido = False
-                            break
-                        proximos_usos[i] -= 1
-                        poder_total += self._runas[i].poder
+        class AlocacaoRunasProblem:
+            def __init__(self) -> None:
+                self._quantidade_runas = quantidade_runas
+                self._dificuldades = dificuldades
+                self._poderes = poderes
+                self._usos_maximos = usos_maximos
+                self._limites_uso = limites_uso
+                self._mascaras_validas = mascaras_validas
+                self._potencia_por_mascara = potencia_por_mascara
+                self._indice_reservado = indice_reservado
+                self._total_eventos = total_eventos
 
-                if not valido or poder_total <= 0.0:
-                    continue
+            def initial_state(self, rng: random.Random) -> List[int]:
+                state = [0] * self._total_eventos
+                limites = self._limites_uso[:]
+                indices_eventos = list(range(self._total_eventos))
+                indices_eventos.sort(key=lambda idx: self._dificuldades[idx], reverse=True)
 
-                duracao = ordem_eventos[indice_evento].info.dificuldade / poder_total
-                restante = resolver(indice_evento + 1, tuple(proximos_usos))
-                if math.isinf(restante):
-                    continue
+                for indice in indices_eventos:
+                    candidatos = [i for i in range(self._quantidade_runas) if limites[i] > 0]
+                    if not candidatos:
+                        raise ValueError("Sem runas suficientes para alocar todos os eventos.")
+                    escolhido = max(candidatos, key=lambda i: (self._poderes[i], rng.random()))
+                    state[indice] = 1 << escolhido
+                    limites[escolhido] -= 1
 
-                candidato = duracao + restante
-                if candidato < melhor_custo:
-                    melhor_custo = candidato
-                    melhor_mascara = mascara
+                if self._quantidade_runas and all(limite <= 0 for limite in limites):
+                    for indice in reversed(indices_eventos):
+                        if state[indice] & (1 << self._indice_reservado):
+                            alternativas = [
+                                i for i in range(self._quantidade_runas) if i != self._indice_reservado
+                            ]
+                            if alternativas:
+                                escolhido = max(alternativas, key=lambda i: (self._poderes[i], rng.random()))
+                                state[indice] = 1 << escolhido
+                                break
 
-            if melhor_mascara:
-                decisoes[(indice_evento, estado_usos)] = melhor_mascara
+                return state
 
-            return melhor_custo
+            def _custo(self, state: Sequence[int]) -> float:
+                usos = [0] * self._quantidade_runas
+                custo_total = 0.0
+                for indice_evento, mask in enumerate(state):
+                    potencia = self._potencia_por_mascara.get(mask, 0.0)
+                    if potencia <= 0.0:
+                        return math.inf
+                    for i in range(self._quantidade_runas):
+                        if mask & (1 << i):
+                            usos[i] += 1
+                            if usos[i] > self._limites_uso[i]:
+                                return math.inf
+                    custo_total += self._dificuldades[indice_evento] / potencia
+                if self._quantidade_runas and all(
+                    usos[i] >= self._usos_maximos[i] for i in range(self._quantidade_runas)
+                ):
+                    return math.inf
+                return custo_total
 
-        custo_otimo = resolver(0, usos_iniciais)
-        if math.isinf(custo_otimo):
-            raise ValueError("Não foi possível alocar as runas respeitando as restrições.")
+            def value(self, state: Sequence[int]) -> float:
+                custo = self._custo(state)
+                if math.isinf(custo):
+                    return float("-inf")
+                return -custo
+
+            def random_successor(self, state: Sequence[int], rng: random.Random) -> List[int]:
+                novo = list(state)
+                indice_evento = rng.randrange(self._total_eventos)
+                mask = novo[indice_evento]
+                escolha = rng.random()
+                if escolha < 0.33:
+                    bit = 1 << rng.randrange(self._quantidade_runas)
+                    mask ^= bit
+                elif escolha < 0.66:
+                    bit = 1 << rng.randrange(self._quantidade_runas)
+                    mask |= bit
+                else:
+                    mask = rng.choice(self._mascaras_validas)
+                if mask == 0:
+                    mask = 1 << rng.randrange(self._quantidade_runas)
+                novo[indice_evento] = mask
+                return novo
+
+            def custo(self, state: Sequence[int]) -> float:
+                custo = self._custo(state)
+                if math.isinf(custo):
+                    raise ValueError("Estado inválido avaliado durante o pós-processamento.")
+                return custo
+
+        problema = AlocacaoRunasProblem()
+        iteracoes_maximas = max(5000, total_eventos * 800)
+        temperatura_inicial = 8.0
+        fator_resfriamento = 0.995
+        temperatura_minima = 1e-3
+
+        melhor_estado: List[int] | None = None
+        melhor_valor = float("-inf")
+        melhor_custo = math.inf
+        tentativas = max(6, total_eventos)
+
+        for tentativa in range(tentativas):
+            rng = random.Random((tentativa + 1) * 9721)
+            schedule = geometric_schedule(temperatura_inicial, fator_resfriamento, temperatura_minima, iteracoes_maximas)
+            try:
+                estado, valor = simulated_annealing(problema, schedule, rng=rng, max_steps=iteracoes_maximas)
+            except ValueError:
+                continue
+            if valor > melhor_valor:
+                melhor_valor = valor
+                melhor_estado = list(estado)
+                melhor_custo = problema.custo(estado)
+
+        if melhor_estado is None or math.isinf(melhor_custo):
+            raise ValueError("Falha ao encontrar alocação de runas válida com Simulated Annealing.")
 
         execucoes: List[ExecucaoEventoPlanejada] = []
-        usos_atuais = list(usos_iniciais)
-
-        for indice in range(total_eventos):
-            estado = tuple(usos_atuais)
-            mascara = decisoes.get((indice, estado))
-            if not mascara:
-                raise ValueError("Falha ao reconstruir a alocação das runas.")
-
-            selecionadas: List[int] = []
-            poder_total = 0.0
-
-            for indice_runa in range(quantidade_runas):
-                if mascara & (1 << indice_runa):
-                    selecionadas.append(indice_runa)
-                    usos_atuais[indice_runa] -= 1
-                    poder_total += self._runas[indice_runa].poder
-
-            duracao = ordem_eventos[indice].info.dificuldade / poder_total if poder_total > 0 else math.inf
+        for indice_evento, mask in enumerate(melhor_estado):
+            indices_runas = [i for i in range(quantidade_runas) if mask & (1 << i)]
+            if not indices_runas:
+                raise ValueError("Solução inválida: evento sem runas alocadas.")
+            potencia = potencia_por_mascara.get(mask, 0.0)
+            if potencia <= 0.0:
+                raise ValueError("Solução inválida: potência zero.")
+            duracao = ordem_eventos[indice_evento].info.dificuldade / potencia
             execucoes.append(
                 ExecucaoEventoPlanejada(
-                    evento=ordem_eventos[indice],
-                    indices_runas=tuple(selecionadas),
+                    evento=ordem_eventos[indice_evento],
+                    indices_runas=tuple(indices_runas),
                     duracao=duracao,
                 )
             )
 
-        return execucoes, custo_otimo
+        return execucoes, melhor_custo
 
     def _montar_segmentos(
         self,
