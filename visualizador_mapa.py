@@ -1,7 +1,15 @@
+"""Interface gráfica em Pygame para exibir o mapa, logs e animações da busca.
+
+Gerencia o desenho do grid, estados visitados, fronteira, caminho ótimo, além de
+botões de interação e uma área de logs. Recebe o plano do agente, anima a busca,
+mostra o custo acumulado e integra-se com o planejador via callbacks de status.
+"""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Sequence, Tuple
+from queue import SimpleQueue
+from typing import Callable, Deque, Dict, Iterable, List, Sequence, Tuple
 
 import pygame
 
@@ -97,6 +105,9 @@ class VisualizadorMapa:
         self._botoes: List[BotaoUI] = []
         self._layout_botoes: Tuple[int, int, int] = (220, 44, 16)
 
+        self._logs: Deque[str] = deque(maxlen=20)
+        self._logs_pendentes: SimpleQueue[str] = SimpleQueue()
+
         if plano is not None:
             self.definir_plano(plano)
 
@@ -132,6 +143,14 @@ class VisualizadorMapa:
     @property
     def animacao_em_andamento(self) -> bool:
         return self._animando_busca or self._animando_caminho
+
+    def enfileirar_log(self, mensagem: str) -> None:
+        self._logs_pendentes.put(mensagem)
+
+    def processar_logs_pendentes(self) -> None:
+        while not self._logs_pendentes.empty():
+            mensagem = self._logs_pendentes.get()
+            self._logs.append(mensagem)
 
     def configurar_botoes(
         self,
@@ -244,6 +263,7 @@ class VisualizadorMapa:
                     self._texto_status = "Trajeto completo exibido."
 
     def desenhar(self, superficie: pygame.Surface) -> None:
+        self.processar_logs_pendentes()
         superficie.fill((18, 18, 18))
         superficie.blit(self._superficie_mapa, self._retangulo_mapa)
 
@@ -295,6 +315,18 @@ class VisualizadorMapa:
             y_texto += texto_custo.get_height() + 12
         else:
             y_texto += 12
+
+        if self._logs:
+            titulo_logs = self._fonte.render("Logs:", True, (235, 235, 235))
+            superficie.blit(titulo_logs, (self._margem, y_texto))
+            y_texto += titulo_logs.get_height() + 6
+            for mensagem in reversed(self._logs):
+                render = self._fonte_pequena.render(mensagem, True, (210, 210, 210))
+                superficie.blit(render, (self._margem + 8, y_texto))
+                y_texto += render.get_height() + 4
+            y_texto += 12
+        else:
+            y_texto += 8
 
         y_resumo = max(y_texto + 20, base_botoes + 40)
         for linha in self._linhas_resumo:

@@ -1,3 +1,10 @@
+"""Definições dos eventos do mundo de Elden Ring para o planejamento.
+
+Este módulo reúne a estrutura de dados e a lista estática `BaseEventos.Eventos`
+com marcador, nome, dificuldade e localização de cada evento obrigatório.
+As informações são usadas para posicionar os pontos no mapa e calcular a
+duração das batalhas durante o planejamento.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -1,3 +1,10 @@
+"""Carregamento e manipulação do mapa principal do trabalho.
+
+Responsável por ler a matriz 137x320 a partir de arquivo texto, identificar
+eventos, início e destino, normalizar símbolos de terreno e oferecer utilitários
+para navegação (custos, vizinhos, limites). Essas informações alimentam o A*
+e a visualização.
+"""
 from __future__ import annotations
 
 import math

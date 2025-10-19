@@ -1,8 +1,15 @@
+"""Ponto de entrada do aplicativo com interface Pygame.
+
+Carrega o mapa, monta o planejador e apresenta a interface gráfica que permite
+executar o A*, acompanhar os logs, visualizar a animação da busca e o trajeto final.
+Coordena também a execução assíncrona do planejamento e a interação com o usuário.
+"""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import pygame
 
@@ -36,33 +43,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     visualizador = VisualizadorMapa(mapa)
     visualizador.definir_status("Pronto. Clique em 'Executar A *'.")
     visualizador.definir_resumo(["Aguardando execução do A*.", "- Utilize o botão 'Executar A *'."])
+    planejador.definir_callback_log(visualizador.enfileirar_log)
+    visualizador.enfileirar_log("Aplicação iniciada.")
 
     botoes: Dict[str, BotaoUI] = {}
+    executor = ThreadPoolExecutor(max_workers=1)
+    planejamento_future: Optional[Future[ResumoPlano]] = None
 
     def acao_executar() -> None:
+        nonlocal planejamento_future
+        if planejamento_future and not planejamento_future.done():
+            return
         if visualizador.animacao_em_andamento:
             visualizador.definir_status("Pare a animação antes de executar novamente.")
             return
         botoes["executar"].habilitado = False
         botoes["animar"].habilitado = False
+
+        def executar_planejamento() -> ResumoPlano:
+            visualizador.enfileirar_log("Executando A*...")
+            return planejador.construir_plano()
+
         visualizador.definir_status("Executando A*, aguarde...")
-        try:
-            plano = planejador.construir_plano()
-        except Exception as exc:  # pragma: no cover - feedback direto ao usuário
-            visualizador.definir_status(f"[ERRO] Planejamento falhou: {exc}")
-            botoes["executar"].habilitado = True
-            if visualizador.possui_plano():
-                botoes["animar"].habilitado = True
-            return
-
-        imprimir_resumo(plano, runas)
-        visualizador.definir_plano(plano)
-        visualizador.definir_resumo(construir_resumo_textual(plano, runas))
-        visualizador.mostrar_resultado_final()
-        visualizador.definir_status("Plano executado. Clique em 'Mostrar animação' para ver passo a passo.")
-
-        botoes["animar"].habilitado = True
-        botoes["executar"].habilitado = True
+        planejamento_future = executor.submit(executar_planejamento)
 
     def acao_animar() -> None:
         if visualizador.iniciar_busca_animada():
@@ -71,6 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             botoes["parar"].visivel = True
             botoes["parar"].habilitado = True
             visualizador.atualizar_layout_botoes()
+            visualizador.enfileirar_log("Executando animação.")
 
     def acao_parar() -> None:
         if visualizador.parar_animacao():
@@ -112,6 +116,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         visualizador.atualizar(delta)
 
+        if planejamento_future and planejamento_future.done():
+            try:
+                plano = planejamento_future.result()
+            except Exception as exc:
+                visualizador.definir_status(f"[ERRO] Planejamento falhou: {exc}")
+                visualizador.enfileirar_log(f"Erro durante o planejamento: {exc}")
+            else:
+                imprimir_resumo(plano, runas)
+                visualizador.definir_plano(plano)
+                visualizador.definir_resumo(construir_resumo_textual(plano, runas))
+                visualizador.mostrar_resultado_final()
+                visualizador.definir_status("Plano executado. Clique em 'Mostrar animação' para ver passo a passo.")
+                visualizador.enfileirar_log("Planejamento finalizado com sucesso.")
+                botoes["animar"].habilitado = True
+                botoes["executar"].habilitado = True
+            finally:
+                planejamento_future = None
+
         if visualizador.animacao_em_andamento:
             if not botoes["parar"].visivel:
                 botoes["parar"].visivel = True
@@ -120,20 +142,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             botoes["animar"].habilitado = False
             botoes["parar"].habilitado = True
         else:
-            if botoes["parar"].visivel:
-                botoes["parar"].visivel = False
-                visualizador.atualizar_layout_botoes()
-            botoes["executar"].habilitado = True
-            botoes["parar"].habilitado = False
-            if visualizador.possui_plano():
-                botoes["animar"].habilitado = True
-            else:
+            if planejamento_future and not planejamento_future.done():
+                botoes["executar"].habilitado = False
                 botoes["animar"].habilitado = False
+                botoes["parar"].habilitado = False
+            else:
+                if botoes["parar"].visivel:
+                    botoes["parar"].visivel = False
+                    visualizador.atualizar_layout_botoes()
+                botoes["executar"].habilitado = True
+                botoes["parar"].habilitado = False
+                if visualizador.possui_plano():
+                    botoes["animar"].habilitado = True
+                else:
+                    botoes["animar"].habilitado = False
 
         visualizador.desenhar(tela)
         pygame.display.flip()
 
     pygame.quit()
+    executor.shutdown(wait=False)
     return 0
 
 

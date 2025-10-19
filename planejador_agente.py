@@ -1,9 +1,16 @@
+"""Planejamento global do agente: ordem dos eventos, trajetos e uso de runas.
+
+Este módulo centraliza a construção do plano completo: otimiza a ordem dos eventos
+via busca A*, monta o trajeto global entre eles, delega o planejamento das runas
+ao Simulated Annealing e agrega o resumo com custos e métricas.
+"""
 from __future__ import annotations
 
 import math
 import random
+import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from busca_a_estrela import ResultadoCaminho, encontrar_caminho
 from dados_mapa import DadosMapa, Vetor2
@@ -72,13 +79,34 @@ class PlanejadorAgente:
         self._runas = [Runa(r.nome, r.poder, r.usos_maximos) for r in runas]
         self._eventos = list(eventos)
         self._cache_caminhos: Dict[Tuple[Vetor2, Vetor2], ResultadoCaminho] = {}
+        self._log_callback: Optional[Callable[[str], None]] = None
+
+    def definir_callback_log(self, callback: Optional[Callable[[str], None]]) -> None:
+        self._log_callback = callback
+
+    def _log(self, mensagem: str) -> None:
+        if self._log_callback:
+            self._log_callback(mensagem)
 
     def construir_plano(self) -> ResumoPlano:
+        inicio_planejamento = time.perf_counter()
         for runa in self._runas:
             runa.resetar()
 
+        self._log("Executando A* para determinar a melhor ordem dos eventos...")
+        inicio_aestrela_ordem = time.perf_counter()
         ordem_eventos = self._resolver_ordem_eventos()
+        duracao_aestrela_ordem = time.perf_counter() - inicio_aestrela_ordem
+        self._log(f"A* para ordem dos eventos concluído em {duracao_aestrela_ordem:.2f}s.")
+
+        self._log("Executando Simulated Annealing para distribuir as runas...")
+        inicio_sa = time.perf_counter()
         execucoes, custo_eventos = self._planejar_runas(ordem_eventos)
+        duracao_sa = time.perf_counter() - inicio_sa
+        self._log(f"Simulated Annealing concluído em {duracao_sa:.2f}s.")
+
+        self._log("Calculando o trajeto global com A*...")
+        inicio_trajeto = time.perf_counter()
         (
             segmentos,
             caminho_completo,
@@ -87,6 +115,8 @@ class PlanejadorAgente:
             visitados,
             fronteira,
         ) = self._montar_segmentos(ordem_eventos)
+        duracao_trajeto = time.perf_counter() - inicio_trajeto
+        self._log(f"Caminho global calculado em {duracao_trajeto:.2f}s.")
 
         uso_runas = [0] * len(self._runas)
         for execucao in execucoes:
@@ -97,6 +127,8 @@ class PlanejadorAgente:
         if self._runas and all(r.usos_restantes <= 0 for r in self._runas):
             raise ValueError("Plano inválido: nenhuma runa permaneceu intacta.")
 
+        duracao_total = time.perf_counter() - inicio_planejamento
+        self._log(f"Planejamento concluído com sucesso em {duracao_total:.2f}s.")
         return ResumoPlano(
             ordem_eventos=tuple(ordem_eventos),
             segmentos=tuple(segmentos),
@@ -302,6 +334,7 @@ class PlanejadorAgente:
         for tentativa in range(tentativas):
             rng = random.Random((tentativa + 1) * 9721)
             schedule = geometric_schedule(temperatura_inicial, fator_resfriamento, temperatura_minima, iteracoes_maximas)
+            self._log(f"Simulated Annealing - tentativa {tentativa + 1}/{tentativas}")
             try:
                 estado, valor = simulated_annealing(problema, schedule, rng=rng, max_steps=iteracoes_maximas)
             except ValueError:
@@ -314,6 +347,7 @@ class PlanejadorAgente:
         if melhor_estado is None or math.isinf(melhor_custo):
             raise ValueError("Falha ao encontrar alocação de runas válida com Simulated Annealing.")
 
+        self._log(f"Melhor custo encontrado pelo Simulated Annealing: {melhor_custo:.2f}.")
         execucoes: List[ExecucaoEventoPlanejada] = []
         for indice_evento, mask in enumerate(melhor_estado):
             indices_runas = [i for i in range(quantidade_runas) if mask & (1 << i)]

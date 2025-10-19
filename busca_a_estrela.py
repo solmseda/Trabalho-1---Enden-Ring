@@ -1,3 +1,10 @@
+"""Implementação do algoritmo A* para o Trabalho 1 de IA.
+
+Este módulo fornece as classes auxiliares e a função `encontrar_caminho`, que aplicam
+o A* sobre a malha do mapa, respeitando movimentos direcionais (sem contar diagonais)
+e os custos de terreno. Os resultados incluem o caminho encontrado, custos, estados 
+visitados e a fronteira, suportando tanto o planejamento quanto a visualização animada.
+"""
 from __future__ import annotations
 
 import heapq

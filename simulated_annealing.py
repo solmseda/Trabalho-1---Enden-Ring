@@ -1,3 +1,10 @@
+"""Infraestrutura genérica para executar o algoritmo Simulated Annealing.
+
+Fornece o protocolo `SimulatedAnnealingProblem`, a função `simulated_annealing`
+que aplica o pseudocódigo do algoritmo e um gerador de escalonamento geométrico.
+É reutilizado pelo planejador para distribuir runas, mas pode ser aplicado a
+outros problemas de otimização combinatória.
+"""
 from __future__ import annotations
 
 import math
