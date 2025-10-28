@@ -74,8 +74,11 @@ class VisualizadorMapa:
         largura_mapa = self._superficie_mapa.get_width()
         altura_mapa = self._superficie_mapa.get_height()
         self._largura_janela = max(largura_mapa + self._margem * 2, 1280)
-        altura_resumo = 240
+        self._altura_resumo_painel = 150
+        altura_resumo = self._altura_resumo_painel 
         self._altura_janela = max(altura_mapa + self._margem * 2 + altura_resumo, 720)
+        
+        self._painel_y_inicio = self._altura_janela - self._altura_resumo_painel 
 
         deslocamento_x = (self._largura_janela - largura_mapa) // 2
         deslocamento_y = self._margem
@@ -108,6 +111,9 @@ class VisualizadorMapa:
         self._logs: Deque[str] = deque(maxlen=20)
         self._logs_pendentes: SimpleQueue[str] = SimpleQueue()
 
+        self._scroll_texto_y = 0  
+        self._altura_conteudo_texto = 0  
+        
         if plano is not None:
             self.definir_plano(plano)
 
@@ -156,7 +162,7 @@ class VisualizadorMapa:
         self,
         botoes: Sequence[Tuple[str, str, Callable[[], None]]],
         largura: int = 220,
-        altura: int = 44,
+        altura: int = 30,
         espacamento: int = 16,
     ) -> Dict[str, BotaoUI]:
         self._layout_botoes = (largura, altura, espacamento)
@@ -174,7 +180,7 @@ class VisualizadorMapa:
             if botao.visivel and botao.habilitado and botao.retangulo.collidepoint(posicao):
                 botao.acao()
                 break
-
+                
     def parar_animacao(self) -> bool:
         if not self.animacao_em_andamento:
             return False
@@ -298,7 +304,10 @@ class VisualizadorMapa:
 
         base_botoes = self._desenhar_botoes(superficie)
 
-        y_texto = base_botoes + 12
+        clip_rect = pygame.Rect(0, base_botoes, self._largura_janela, self._altura_janela - base_botoes)
+        superficie.set_clip(clip_rect) 
+
+        y_texto = base_botoes + 12 + self._scroll_texto_y
         if self._texto_status:
             status = self._fonte.render(self._texto_status, True, (235, 235, 235))
             ret_status = status.get_rect()
@@ -328,11 +337,16 @@ class VisualizadorMapa:
         else:
             y_texto += 8
 
-        y_resumo = max(y_texto + 20, base_botoes + 40)
+        y_texto += 20
         for linha in self._linhas_resumo:
             render = self._fonte_pequena.render(linha, True, (210, 210, 210))
-            superficie.blit(render, (self._margem, y_resumo))
-            y_resumo += render.get_height() + 4
+            superficie.blit(render, (self._margem, y_texto)) 
+            y_texto += render.get_height() + 4 
+
+        superficie.set_clip(None) 
+
+        altura_total = (y_texto - self._scroll_texto_y) - (base_botoes + 12) 
+        self._altura_conteudo_texto = altura_total 
 
     def _avancar_quadro(self) -> bool:
         self._indice_quadro += 1
@@ -428,7 +442,8 @@ class VisualizadorMapa:
             return
         largura, altura, espacamento = self._layout_botoes
         base_x = self._margem
-        base_y = self._retangulo_mapa.bottom + 16
+        base_y = self._painel_y_inicio  
+
         visiveis = [botao for botao in self._botoes if botao.visivel]
         for indice, botao in enumerate(visiveis):
             x = base_x + indice * (largura + espacamento)
@@ -437,9 +452,10 @@ class VisualizadorMapa:
     def _desenhar_botoes(self, superficie: pygame.Surface) -> int:
         visiveis = [botao for botao in self._botoes if botao.visivel]
         if not visiveis:
-            return self._retangulo_mapa.bottom
+            return self._painel_y_inicio 
+        
+        ultimo_y = self._painel_y_inicio
 
-        ultimo_y = self._retangulo_mapa.bottom
         for botao in visiveis:
             cor = COR_BOTAO if botao.habilitado else COR_BOTAO_DESABILITADO
             pygame.draw.rect(superficie, cor, botao.retangulo, border_radius=6)
@@ -452,6 +468,20 @@ class VisualizadorMapa:
             ultimo_y = max(ultimo_y, botao.retangulo.bottom)
 
         return ultimo_y
+    
+    def processar_scroll(self, evento: pygame.event.Event) -> None:
+        """Processa eventos de MOUSEWHEEL para rolar o painel de texto."""
+        posicao_mouse = pygame.mouse.get_pos()
+        if posicao_mouse[1] > self._painel_y_inicio:
+            self._scroll_texto_y += evento.y * 25  
+
+            self._scroll_texto_y = min(0, self._scroll_texto_y)
+
+            altura_visivel_painel = self._altura_janela - self._painel_y_inicio
+            
+            limite_inferior = min(0, altura_visivel_painel - self._altura_conteudo_texto - self._margem)
+            
+            self._scroll_texto_y = max(limite_inferior, self._scroll_texto_y)
 
     def _custo_caminho_atual(self) -> float | None:
         if self._plano is None or not self._plano.custos_cumulativos:

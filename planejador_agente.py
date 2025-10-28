@@ -227,9 +227,6 @@ class PlanejadorAgente:
             mask: sum(poderes[i] for i in range(quantidade_runas) if mask & (1 << i)) for mask in mascaras_validas
         }
 
-        indice_reservado = min(range(quantidade_runas), key=lambda i: poderes[i])
-        limites_uso = usos_maximos[:]
-        limites_uso[indice_reservado] = max(0, limites_uso[indice_reservado] - 1)
         dificuldades = [evento.info.dificuldade for evento in ordem_eventos]
 
         class AlocacaoRunasProblem:
@@ -238,15 +235,13 @@ class PlanejadorAgente:
                 self._dificuldades = dificuldades
                 self._poderes = poderes
                 self._usos_maximos = usos_maximos
-                self._limites_uso = limites_uso
                 self._mascaras_validas = mascaras_validas
                 self._potencia_por_mascara = potencia_por_mascara
-                self._indice_reservado = indice_reservado
                 self._total_eventos = total_eventos
 
             def initial_state(self, rng: random.Random) -> List[int]:
                 state = [0] * self._total_eventos
-                limites = self._limites_uso[:]
+                limites = self._usos_maximos[:]
                 indices_eventos = list(range(self._total_eventos))
                 indices_eventos.sort(key=lambda idx: self._dificuldades[idx], reverse=True)
 
@@ -257,17 +252,6 @@ class PlanejadorAgente:
                     escolhido = max(candidatos, key=lambda i: (self._poderes[i], rng.random()))
                     state[indice] = 1 << escolhido
                     limites[escolhido] -= 1
-
-                if self._quantidade_runas and all(limite <= 0 for limite in limites):
-                    for indice in reversed(indices_eventos):
-                        if state[indice] & (1 << self._indice_reservado):
-                            alternativas = [
-                                i for i in range(self._quantidade_runas) if i != self._indice_reservado
-                            ]
-                            if alternativas:
-                                escolhido = max(alternativas, key=lambda i: (self._poderes[i], rng.random()))
-                                state[indice] = 1 << escolhido
-                                break
 
                 return state
 
@@ -281,7 +265,7 @@ class PlanejadorAgente:
                     for i in range(self._quantidade_runas):
                         if mask & (1 << i):
                             usos[i] += 1
-                            if usos[i] > self._limites_uso[i]:
+                            if usos[i] > self._usos_maximos[i]:
                                 return math.inf
                     custo_total += self._dificuldades[indice_evento] / potencia
                 if self._quantidade_runas and all(
@@ -298,22 +282,38 @@ class PlanejadorAgente:
 
             def random_successor(self, state: Sequence[int], rng: random.Random) -> List[int]:
                 novo = list(state)
-                indice_evento = rng.randrange(self._total_eventos)
-                mask = novo[indice_evento]
-                escolha = rng.random()
-                if escolha < 0.33:
-                    bit = 1 << rng.randrange(self._quantidade_runas)
-                    mask ^= bit
-                elif escolha < 0.66:
-                    bit = 1 << rng.randrange(self._quantidade_runas)
-                    mask |= bit
-                else:
-                    mask = rng.choice(self._mascaras_validas)
-                if mask == 0:
-                    mask = 1 << rng.randrange(self._quantidade_runas)
-                novo[indice_evento] = mask
-                return novo
+                escolha_tipo_movimento = rng.random()
 
+                if (escolha_tipo_movimento < 0.25 and self._total_eventos > 1):
+                    
+                    idx1 = rng.randrange(self._total_eventos)
+                    idx2 = rng.randrange(self._total_eventos)
+                    while idx1 == idx2:
+                        idx2 = rng.randrange(self._total_eventos)
+                    
+                    novo[idx1], novo[idx2] = novo[idx2], novo[idx1]
+
+                else:
+                    indice_evento = rng.randrange(self._total_eventos)
+                    mask = novo[indice_evento]
+                    escolha = rng.random()
+                    
+                    if escolha < 0.33: # Toggle (liga/desliga uma runa)
+                        bit = 1 << rng.randrange(self._quantidade_runas)
+                        mask ^= bit
+                    elif escolha < 0.66: # Add (apenas liga uma runa)
+                        bit = 1 << rng.randrange(self._quantidade_runas)
+                        mask |= bit
+                    else: # Replace (muda para uma combinação aleatória)
+                        mask = rng.choice(self._mascaras_validas)
+                    
+                    if mask == 0: 
+                        mask = 1 << rng.randrange(self._quantidade_runas)
+                    
+                    novo[indice_evento] = mask
+                
+                return novo
+                
             def custo(self, state: Sequence[int]) -> float:
                 custo = self._custo(state)
                 if math.isinf(custo):
@@ -321,15 +321,15 @@ class PlanejadorAgente:
                 return custo
 
         problema = AlocacaoRunasProblem()
-        iteracoes_maximas = max(5000, total_eventos * 800)
-        temperatura_inicial = 8.0
-        fator_resfriamento = 0.995
+        iteracoes_maximas = max(5000, total_eventos * 400) 
+        temperatura_inicial = 15.0
+        fator_resfriamento = 0.999
         temperatura_minima = 1e-3
 
         melhor_estado: List[int] | None = None
         melhor_valor = float("-inf")
         melhor_custo = math.inf
-        tentativas = max(6, total_eventos)
+        tentativas = max(6, total_eventos * 15) 
 
         for tentativa in range(tentativas):
             rng = random.Random((tentativa + 1) * 9721)
