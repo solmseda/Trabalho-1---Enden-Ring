@@ -1,3 +1,8 @@
+# Alunos
+ - Isabelle Nazareth 1713053
+ - Lucas Pimentel 1912905
+ - Sol Seda 2511704
+
 # Encontrar o menor caminho entre eventos no Mapa de Elden Ring
 
 ## Pré-requisitos

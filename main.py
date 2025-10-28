@@ -113,6 +113,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     executando = False
             elif evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
                 visualizador.processar_clique(evento.pos)
+            elif evento.type == pygame.MOUSEWHEEL:
+                visualizador.processar_scroll(evento)
 
         visualizador.atualizar(delta)
 
